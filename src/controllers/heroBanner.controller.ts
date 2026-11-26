@@ -1,12 +1,52 @@
 import { Request, Response } from "express";
+import { Types } from "mongoose";
 import { asyncHandler } from "../utils/asyncHandler";
 import { ApiError } from "../utils/ApiError";
 import { ApiResponse } from "../utils/ApiResponse";
 import { HeroBanner } from "../models/heroBanner.model";
+import { Category } from "../models/category.model";
+import { SubCategory } from "../models/subCategory.model";
 import {
   uploadOriginalToCloudinary,
   deleteFromCloudinary,
 } from "../middleware/upload";
+
+export async function resolveBannerTarget(
+  categorySlug?: string,
+  subCategoryId?: string
+): Promise<{ category?: string; subCategory?: Types.ObjectId }> {
+  const categoryValue = categorySlug?.trim();
+  const subCategoryValue = subCategoryId?.trim();
+
+  if (!categoryValue) {
+    if (subCategoryValue) {
+      throw new ApiError(400, "A category is required when selecting a subcategory");
+    }
+    return {};
+  }
+
+  const category = await Category.findOne({
+    slug: categoryValue,
+    isActive: true,
+  }).select("_id slug");
+  if (!category) throw new ApiError(400, "Selected category is not available");
+
+  if (!subCategoryValue) return { category: category.slug };
+  if (!Types.ObjectId.isValid(subCategoryValue)) {
+    throw new ApiError(400, "Selected subcategory is invalid");
+  }
+
+  const subCategory = await SubCategory.findOne({
+    _id: subCategoryValue,
+    parentCategory: category._id,
+    isActive: true,
+  }).select("_id");
+  if (!subCategory) {
+    throw new ApiError(400, "Selected subcategory does not belong to this category");
+  }
+
+  return { category: category.slug, subCategory: subCategory._id };
+}
 
 // ─── GET /api/v1/hero-banners ─────────────────────────────────────────────────
 
@@ -32,15 +72,18 @@ export const createBanner = asyncHandler(
   async (req: Request, res: Response): Promise<void> => {
     if (!req.file) throw new ApiError(400, "Banner image is required");
 
-    const { title, subtitle, ctaText, ctaLink, order, isActive } = req.body as {
+    const { title, subtitle, ctaText, ctaLink, category, subCategory, order, isActive } = req.body as {
       title?: string;
       subtitle?: string;
       ctaText?: string;
       ctaLink?: string;
+      category?: string;
+      subCategory?: string;
       order?: string;
       isActive?: string;
     };
 
+    const target = await resolveBannerTarget(category, subCategory);
     const uploaded = await uploadOriginalToCloudinary(req.file.buffer, "prayosha-banners");
 
     const banner = await HeroBanner.create({
@@ -50,6 +93,7 @@ export const createBanner = asyncHandler(
       subtitle: subtitle?.trim() || undefined,
       ctaText: ctaText?.trim() || undefined,
       ctaLink: ctaLink?.trim() || undefined,
+      ...target,
       order: order ? parseInt(order, 10) : 0,
       isActive: isActive !== undefined ? isActive === "true" : true,
     });
@@ -75,19 +119,33 @@ export const updateBanner = asyncHandler(
       banner.imagePublicId = uploaded.public_id;
     }
 
-    const { title, subtitle, ctaText, ctaLink, order, isActive } = req.body as {
+    const { title, subtitle, ctaText, ctaLink, category, subCategory, order, isActive } = req.body as {
       title?: string;
       subtitle?: string;
       ctaText?: string;
       ctaLink?: string;
+      category?: string;
+      subCategory?: string;
       order?: string;
       isActive?: string;
     };
+
+    const target =
+      category !== undefined || subCategory !== undefined
+        ? await resolveBannerTarget(
+            category !== undefined ? category : banner.category,
+            subCategory !== undefined ? subCategory : banner.subCategory?.toString()
+          )
+        : undefined;
 
     if (title !== undefined) banner.title = title.trim() || undefined;
     if (subtitle !== undefined) banner.subtitle = subtitle.trim() || undefined;
     if (ctaText !== undefined) banner.ctaText = ctaText.trim() || undefined;
     if (ctaLink !== undefined) banner.ctaLink = ctaLink.trim() || undefined;
+    if (target) {
+      banner.category = target.category;
+      banner.subCategory = target.subCategory;
+    }
     if (order !== undefined) banner.order = parseInt(order, 10);
     if (isActive !== undefined) banner.isActive = isActive === "true";
 

@@ -8,6 +8,8 @@ import {
   getAfterShipTrackingUrl,
   mapAfterShipTagToOrderStatus,
 } from "./aftership-tracking.service";
+import { mapShiprocketStatusToOrderStatus } from "./providers/shiprocket.provider";
+import { awardDeliveredOrderCashback } from "../cashback.service";
 
 type ShippingEvent =
   | "shipment_created"
@@ -375,6 +377,7 @@ export const ShippingService = {
       const tracking = await client.getTracking(order.aftershipTrackingId);
       applyAfterShipTracking(order, tracking);
       await order.save();
+      if (order.status === "delivered") await awardDeliveredOrderCashback(order);
       await touchLastSynced("aftership");
       logShippingEvent("tracking_requested", {
         provider: "aftership",
@@ -389,6 +392,15 @@ export const ShippingService = {
     const result = await provider.trackShipment(order);
 
     order.shippingStatus = result.status;
+    const mappedStatus = mapShiprocketStatusToOrderStatus(result.status);
+    if (mappedStatus && mappedStatus !== order.status) {
+      order.status = mappedStatus;
+      order.statusHistory.push({
+        status: mappedStatus,
+        note: `Shipment tracking update: ${result.status}`,
+        timestamp: new Date(),
+      });
+    }
     if (result.trackingNumber) order.awbNumber = result.trackingNumber;
     if (result.carrier) order.carrier = result.carrier;
     if (result.trackingUrl) order.trackingUrl = result.trackingUrl;
@@ -403,6 +415,7 @@ export const ShippingService = {
       });
     }
     await order.save();
+    if (order.status === "delivered") await awardDeliveredOrderCashback(order);
     await touchLastSynced(order.shippingProvider);
 
     logShippingEvent("tracking_requested", {

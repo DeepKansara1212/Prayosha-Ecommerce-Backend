@@ -7,6 +7,7 @@ import { User } from "../models/user.model";
 import { env } from "../config/env";
 import { ShippingService } from "../services/shipping/ShippingService";
 import { mapShiprocketStatusToOrderStatus } from "../services/shipping/providers/shiprocket.provider";
+import { awardDeliveredOrderCashback } from "../services/cashback.service";
 import { sendShipmentTrackingEmail } from "../utils/email";
 
 declare global {
@@ -278,6 +279,7 @@ export const handleShiprocketWebhook = asyncHandler(
       }
 
       await order.save();
+      if (order.status === "delivered") await awardDeliveredOrderCashback(order);
     } catch (err) {
       console.error("[ShipRocket Webhook] Processing error:", err);
     }

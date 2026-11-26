@@ -79,6 +79,7 @@ export interface IOrder extends Document {
   statusHistory: IStatusHistoryEntry[];
   notes?: string;
   cashbackEarned: number;
+  cashbackCreditedAt?: Date;
   cashbackUsed: number;
   hasFreeGift: boolean;
   createdAt: Date;
@@ -196,6 +197,7 @@ const orderSchema = new Schema<IOrder>(
     statusHistory: { type: [statusHistorySchema], default: [] },
     notes: { type: String },
     cashbackEarned: { type: Number, default: 0, min: 0 },
+    cashbackCreditedAt: { type: Date },
     cashbackUsed: { type: Number, default: 0, min: 0 },
     hasFreeGift: { type: Boolean, default: false },
   },

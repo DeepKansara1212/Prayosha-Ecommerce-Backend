@@ -46,7 +46,7 @@ const productSchema = z.object({
   beadSize: z.string().trim().max(50).optional(),
   stone: z.string().trim().max(100).optional(),
   noOfSticks: z.number().int().min(1).optional(),
-  badge: z.enum(["BESTSELLER", "NEW", "LIMITED", "RARE", "GIFT SET"]).optional(),
+  badge: z.enum(["HOT SELLING", "TRENDING", "NEW ARRIVAL", "OUR COLLECTION"]).optional(),
   stock: z.number().int().min(0).default(0),
   lowStockThreshold: z.number().int().min(0).default(5),
   useCategoryShipping: z.boolean().optional().default(true),

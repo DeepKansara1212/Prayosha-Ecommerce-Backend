@@ -13,9 +13,9 @@ import { Coupon, ICoupon } from "../models/coupon.model";
 import { WalletTransaction } from "../models/walletTransaction.model";
 import { Settings } from "../models/settings.model";
 import {
-  calculateCashback,
   calculateCashbackRedemption,
 } from "../utils/cashbackUtils";
+import { awardDeliveredOrderCashback } from "../services/cashback.service";
 import { env } from "../config/env";
 import { paginate } from "../utils/pagination";
 import { sendOrderConfirmationEmail } from "../utils/email";
@@ -453,12 +453,6 @@ async function applyCashbackAndGift(
   order: IOrder,
   userId: Types.ObjectId
 ): Promise<{ cashbackEarned: number; cashbackBalance: number }> {
-  const eligibleSpend = Math.max(
-    0,
-    order.subtotal - order.discount - order.cashbackUsed
-  );
-  const cashbackEarned = calculateCashback(eligibleSpend);
-
   if (order.cashbackUsed > 0) {
     await WalletTransaction.create({
       user: userId,
@@ -468,20 +462,6 @@ async function applyCashbackAndGift(
       type: "redeemed",
     });
   }
-  if (cashbackEarned > 0) {
-    await User.findByIdAndUpdate(userId, {
-      $inc: { cashbackBalance: cashbackEarned },
-    });
-    await WalletTransaction.create({
-      user: userId,
-      order: order._id,
-      cashbackAmount: cashbackEarned,
-      orderTotal: order.total,
-      type: "earned",
-    });
-  }
-  order.cashbackEarned = cashbackEarned;
-
   const settings = await Settings.getSettings();
   if (settings.freeGiftEnabled) {
     order.hasFreeGift = true;
@@ -495,7 +475,7 @@ async function applyCashbackAndGift(
 
   const updatedUser = await User.findById(userId).select("cashbackBalance");
   return {
-    cashbackEarned,
+    cashbackEarned: 0,
     cashbackBalance: updatedUser?.cashbackBalance ?? 0,
   };
 }
@@ -1287,6 +1267,7 @@ export const updateOrderStatus = asyncHandler(
     if (trackingNumber) order.trackingNumber = trackingNumber;
 
     await order.save();
+    if (status === "delivered") await awardDeliveredOrderCashback(order);
 
     res.status(200).json(new ApiResponse(200, order, "Order status updated"));
   }

@@ -1,4 +1,4 @@
-import { Schema, model, Document } from "mongoose";
+import { Schema, model, Document, Types } from "mongoose";
 
 export interface IHeroBanner extends Document {
   imageUrl: string;
@@ -7,6 +7,8 @@ export interface IHeroBanner extends Document {
   subtitle?: string;
   ctaText?: string;
   ctaLink?: string;
+  category?: string;
+  subCategory?: Types.ObjectId;
   order: number;
   isActive: boolean;
   createdAt: Date;
@@ -21,6 +23,8 @@ const heroBannerSchema = new Schema<IHeroBanner>(
     subtitle: { type: String, trim: true },
     ctaText: { type: String, trim: true },
     ctaLink: { type: String, trim: true },
+    category: { type: String, trim: true },
+    subCategory: { type: Schema.Types.ObjectId, ref: "SubCategory" },
     order: { type: Number, default: 0 },
     isActive: { type: Boolean, default: true },
   },

@@ -53,7 +53,7 @@ export interface IProduct extends Document {
   beadSize?: string;
   stone?: string;
   noOfSticks?: number;
-  badge?: "BESTSELLER" | "NEW" | "LIMITED" | "RARE" | "GIFT SET";
+  badge?: "HOT SELLING" | "TRENDING" | "NEW ARRIVAL" | "OUR COLLECTION";
   stock: number;
   lowStockThreshold: number;
   useCategoryShipping: boolean;
@@ -107,7 +107,7 @@ const productSchema = new Schema<IProduct>(
     beadSize: { type: String, trim: true, maxlength: 50 },
     stone: { type: String, trim: true, maxlength: 100 },
     noOfSticks: { type: Number, min: 1 },
-    badge: { type: String, enum: ["BESTSELLER", "NEW", "LIMITED", "RARE", "GIFT SET"] },
+    badge: { type: String, enum: ["HOT SELLING", "TRENDING", "NEW ARRIVAL", "OUR COLLECTION"] },
     stock: { type: Number, required: true, default: 0, min: 0 },
     lowStockThreshold: { type: Number, default: 5 },
     useCategoryShipping: { type: Boolean, default: true },
