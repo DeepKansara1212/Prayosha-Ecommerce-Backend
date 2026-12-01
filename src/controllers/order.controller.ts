@@ -28,6 +28,10 @@ import {
   getRefundFailureDetails,
   isCancellationRefundReceipt,
 } from "../utils/razorpayRefund";
+import {
+  IN_TRANSIT_CANCELLATION_MESSAGE,
+  isOrderInTransit,
+} from "../utils/orderCancellation";
 
 const REFUND_REQUEST_STALE_AFTER_MS = 2 * 60 * 1000;
 
@@ -1179,6 +1183,13 @@ export const updateOrderStatus = asyncHandler(
     const order = await Order.findById(id)
       .select("+refundFailureReason +refundStartedAt +refundAttempt +razorpayRefundReceipt");
     if (!order) throw new ApiError(404, "Order not found");
+
+    if (
+      status === "cancelled" &&
+      isOrderInTransit(order.status, order.shippingStatus)
+    ) {
+      throw new ApiError(400, IN_TRANSIT_CANCELLATION_MESSAGE);
+    }
 
     if (status === "refunded" && order.paymentStatus !== "refunded")
       throw new ApiError(

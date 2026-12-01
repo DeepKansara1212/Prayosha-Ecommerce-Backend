@@ -10,6 +10,10 @@ import {
 } from "./aftership-tracking.service";
 import { mapShiprocketStatusToOrderStatus } from "./providers/shiprocket.provider";
 import { awardDeliveredOrderCashback } from "../cashback.service";
+import {
+  IN_TRANSIT_CANCELLATION_MESSAGE,
+  isOrderInTransit,
+} from "../../utils/orderCancellation";
 
 type ShippingEvent =
   | "shipment_created"
@@ -227,6 +231,9 @@ export const ShippingService = {
   },
 
   async cancelShipment(order: IOrder, adminUserId?: string): Promise<IOrder> {
+    if (isOrderInTransit(order.status, order.shippingStatus)) {
+      throw new ApiError(400, IN_TRANSIT_CANCELLATION_MESSAGE);
+    }
     if (!order.shippingProvider) {
       throw new ApiError(400, "This order has no shipment to cancel");
     }
