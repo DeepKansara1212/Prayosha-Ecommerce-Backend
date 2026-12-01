@@ -60,6 +60,7 @@ export const ShippingService = {
     adminUserId?: string,
     trackingInput?: { carrierName: string; trackingNumber: string; courierSlug?: string },
     courierCompanyId?: number,
+    recovery?: { shiprocketOrderId: string; shipmentId: string },
   ): Promise<IOrder> {
     if (providerSlug === "aftership") {
       if (!trackingInput) {
@@ -68,7 +69,32 @@ export const ShippingService = {
       return registerAfterShipTracking(order, trackingInput, adminUserId);
     }
 
-    if (order.shippingProvider && order.shipmentId) {
+    if (recovery) {
+      if (
+        providerSlug !== "shiprocket" ||
+        order.shippingProvider !== "shiprocket" ||
+        order.shipmentId ||
+        !["Creating", "AWB assignment failed"].includes(order.shippingStatus ?? "")
+      ) {
+        throw new ApiError(400, "This order is not awaiting ShipRocket shipment recovery");
+      }
+      order.shipmentId = recovery.shipmentId;
+      order.shippingMeta = {
+        ...(order.shippingMeta ?? {}),
+        shiprocketOrderId: recovery.shiprocketOrderId,
+      };
+      order.shipmentCreatedAt = new Date();
+      order.shippingStatus = "AWB assignment failed";
+      await order.save();
+    }
+
+    const resumeShiprocketShipment =
+      providerSlug === "shiprocket" &&
+      order.shippingProvider === "shiprocket" &&
+      Boolean(order.shipmentId) &&
+      order.shippingStatus !== "Pickup Scheduled";
+
+    if (order.shippingProvider && order.shipmentId && !resumeShiprocketShipment) {
       throw new ApiError(
         400,
         "This order already has a shipment — cancel it first to re-create",
@@ -93,6 +119,9 @@ export const ShippingService = {
     }
 
     const provider = await ShippingFactory.getProvider(providerSlug);
+    if (resumeShiprocketShipment && !provider.resumeShipment) {
+      throw new ApiError(400, "This shipping provider cannot resume an existing shipment");
+    }
     if (courierCompanyId !== undefined) {
       if (providerSlug !== "shiprocket" || !provider.calculateShippingRates) {
         throw new ApiError(400, "Manual courier selection is only available for Shiprocket");
@@ -111,33 +140,55 @@ export const ShippingService = {
       }
     }
 
-    const reservation = await Order.updateOne(
-      {
-        _id: order._id,
-        $or: [
-          { shippingProvider: { $exists: false } },
-          { shippingProvider: null },
-        ],
-      },
-      { $set: { shippingProvider: providerSlug, shippingStatus: "Creating" } },
-    );
-    if (reservation.modifiedCount !== 1) {
-      throw new ApiError(
-        409,
-        "Another shipment attempt has already started for this order. Refresh the order before retrying.",
+    if (!resumeShiprocketShipment) {
+      const reservation = await Order.updateOne(
+        {
+          _id: order._id,
+          $or: [
+            { shippingProvider: { $exists: false } },
+            { shippingProvider: null },
+          ],
+        },
+        { $set: { shippingProvider: providerSlug, shippingStatus: "Creating" } },
       );
-    }
+      if (reservation.modifiedCount !== 1) {
+        throw new ApiError(
+          409,
+          "Another shipment attempt has already started for this order. Refresh the order before retrying.",
+        );
+      }
 
-    order.shippingProvider = providerSlug;
-    order.shippingStatus = "Creating";
+      order.shippingProvider = providerSlug;
+      order.shippingStatus = "Creating";
+    }
 
     let result: Awaited<ReturnType<typeof provider.createShipment>>;
     try {
-      result = await provider.createShipment(
-        order,
-        courierCompanyId === undefined ? undefined : { courierCompanyId },
-      );
+      const options = courierCompanyId === undefined ? undefined : { courierCompanyId };
+      if (resumeShiprocketShipment) {
+        if (!provider.resumeShipment) {
+          throw new ApiError(400, "This shipping provider cannot resume an existing shipment");
+        }
+        result = await provider.resumeShipment(order, options);
+      } else {
+        result = await provider.createShipment(order, options);
+      }
     } catch (err) {
+      if (providerSlug === "shiprocket" && order.shipmentId) {
+        order.shippingProvider = "shiprocket";
+        order.shippingStatus = order.awbNumber
+          ? "Shipment finalization pending"
+          : "AWB assignment failed";
+        order.shipmentCreatedAt ??= new Date();
+        try {
+          await order.save();
+        } catch (saveError) {
+          console.error(
+            `[Shipping] Failed to save partial ShipRocket shipment references for order ${order._id}:`,
+            saveError,
+          );
+        }
+      }
       logShippingEvent("shipment_failed", {
         provider: providerSlug,
         orderId: order._id.toString(),
@@ -145,12 +196,14 @@ export const ShippingService = {
         meta: {
           stage: "provider_call",
           error: err instanceof Error ? err.message : String(err),
-          reconciliationRequired: true,
+          reconciliationRequired: !order.shipmentId,
         },
       });
       console.error(
-        `[Shipping] Provider call failed after reserving order ${order._id} with ${providerSlug}. ` +
-          `The provider may have created the shipment before the failure; reconcile it before retrying.`,
+        order.shipmentId
+          ? `[Shipping] ${providerSlug} created shipment ${order.shipmentId} for order ${order._id}, but fulfillment did not finish. References were saved for recovery.`
+          : `[Shipping] Provider call failed after reserving order ${order._id} with ${providerSlug}. ` +
+              `The provider may have created the shipment before the failure; reconcile it before retrying.`,
       );
       throw err;
     }
@@ -165,11 +218,13 @@ export const ShippingService = {
     order.shipmentCreatedAt = new Date();
     if (result.providerMeta) order.shippingMeta = result.providerMeta;
     order.status = "processing";
-    order.statusHistory.push({
-      status: "processing",
-      note: `Shipment created via ${providerSlug}`,
-      timestamp: new Date(),
-    });
+    if (order.status !== "processing") {
+      order.statusHistory.push({
+        status: "processing",
+        note: `Shipment created via ${providerSlug}`,
+        timestamp: new Date(),
+      });
+    }
 
     try {
       await order.save();
@@ -208,7 +263,11 @@ export const ShippingService = {
   },
 
   async getShiprocketCouriers(order: IOrder): Promise<StandardShippingRate[]> {
-    if (order.shippingProvider) {
+    const recoveringShiprocket =
+      order.shippingProvider === "shiprocket" &&
+      !order.awbNumber &&
+      ["Creating", "AWB assignment failed"].includes(order.shippingStatus ?? "");
+    if (order.shippingProvider && !recoveringShiprocket) {
       throw new ApiError(400, "This order already has a shipping provider");
     }
     if (!["confirmed", "processing"].includes(order.status)) {

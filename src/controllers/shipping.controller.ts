@@ -39,12 +39,16 @@ export const createShipment = asyncHandler(
       courierSlug,
       trackingNumber,
       courierCompanyId,
+      shiprocketOrderId,
+      shipmentId,
     } = req.body as {
       provider: string;
       carrierName?: string;
       courierSlug?: string;
       trackingNumber?: string;
       courierCompanyId?: number;
+      shiprocketOrderId?: string;
+      shipmentId?: string;
     };
     const order = await loadOrder(req.params.id);
 
@@ -56,6 +60,9 @@ export const createShipment = asyncHandler(
         ? { carrierName, trackingNumber, courierSlug }
         : undefined,
       courierCompanyId,
+      shiprocketOrderId && shipmentId
+        ? { shiprocketOrderId, shipmentId }
+        : undefined,
     );
 
     if (provider === "aftership") {

@@ -156,4 +156,22 @@ describe("createShipmentSchema AfterShip validation", () => {
       courierCompanyId: 404,
     }).success).toBe(false);
   });
+
+  it("requires both ShipRocket references for recovering a partially created shipment", () => {
+    expect(createShipmentSchema.safeParse({
+      provider: "shiprocket",
+      shiprocketOrderId: "111",
+      shipmentId: "222",
+      courierCompanyId: 404,
+    }).success).toBe(true);
+    expect(createShipmentSchema.safeParse({
+      provider: "shiprocket",
+      shipmentId: "222",
+    }).success).toBe(false);
+    expect(createShipmentSchema.safeParse({
+      provider: "aftership",
+      shiprocketOrderId: "111",
+      shipmentId: "222",
+    }).success).toBe(false);
+  });
 });

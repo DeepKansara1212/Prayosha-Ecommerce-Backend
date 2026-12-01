@@ -98,6 +98,7 @@ describe("ShiprocketProvider.createShipment", () => {
       password: "password",
     });
     const order = makeOrder();
+    vi.spyOn(order, "save").mockResolvedValue(order);
     order.shippingMeta = { quotedCourierCompanyId: 303 };
     const result = await provider.createShipment(order, { courierCompanyId: 404 });
 
@@ -283,9 +284,63 @@ describe("ShiprocketProvider.createShipment failures", () => {
       password: "password",
     });
 
-    await expect(provider.createShipment(makeOrder())).rejects.toThrow(
-      /order 111 \(shipment 222\).*AWB\/courier assignment failed.*Check ShipRocket/
+    const order = makeOrder();
+    vi.spyOn(order, "save").mockResolvedValue(order);
+    await expect(provider.createShipment(order)).rejects.toThrow(
+      /order 111 \(shipment 222\).*AWB\/courier assignment failed.*retry with another courier/
     );
+    expect(order.shipmentId).toBe("222");
+    expect(order.shippingMeta).toMatchObject({ shiprocketOrderId: "111" });
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("resumes AWB assignment for an existing shipment without creating a duplicate order", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(response({ token: "test-token" }))
+      .mockResolvedValueOnce(response({
+        awb_assign_status: 1,
+        response: {
+          data: {
+            awb_code: "AWB-222",
+            courier_company_id: 404,
+            courier_name: "Recovery Courier",
+          },
+        },
+      }))
+      .mockResolvedValueOnce(response({ pickup_status: 1 }))
+      .mockResolvedValueOnce(response({
+        status: 1,
+        manifest_url: "https://example.com/recovered-manifest.pdf",
+      }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const order = makeOrder();
+    order.shippingProvider = "shiprocket";
+    order.shipmentId = "222";
+    order.shippingMeta = { shiprocketOrderId: "111" };
+    vi.spyOn(order, "save").mockResolvedValue(order);
+    const provider = new ShiprocketProvider({
+      email: "shiprocket-resume-test@example.com",
+      password: "password",
+    });
+
+    const result = await provider.resumeShipment(order, { courierCompanyId: 404 });
+
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      "https://apiv2.shiprocket.in/v1/external/auth/login",
+      "https://apiv2.shiprocket.in/v1/external/courier/assign/awb",
+      "https://apiv2.shiprocket.in/v1/external/courier/generate/pickup",
+      "https://apiv2.shiprocket.in/v1/external/manifests/generate",
+    ]);
+    expect(JSON.parse(fetchMock.mock.calls[1][1]?.body as string)).toEqual({
+      shipment_id: 222,
+      courier_id: 404,
+    });
+    expect(result).toMatchObject({
+      shipmentId: "222",
+      trackingNumber: "AWB-222",
+      carrier: "Recovery Courier",
+      status: "Pickup Scheduled",
+    });
   });
 });

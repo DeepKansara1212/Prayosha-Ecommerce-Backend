@@ -447,6 +447,35 @@ export class ShiprocketProvider implements IShippingProvider {
       );
     }
 
+    order.shipmentId = shipmentId;
+    order.shippingMeta = {
+      ...(order.shippingMeta ?? {}),
+      shiprocketOrderId,
+    };
+    order.shipmentCreatedAt = new Date();
+    await order.save();
+    return this.resumeShipment(order, options);
+  }
+
+  async resumeShipment(
+    order: IOrder,
+    options?: { courierCompanyId?: number },
+  ): Promise<StandardShipmentResult> {
+    const shipmentId = order.shipmentId;
+    const shiprocketOrderId = (
+      order.shippingMeta as { shiprocketOrderId?: string } | undefined
+    )?.shiprocketOrderId;
+    const numericShipmentId = Number(shipmentId);
+
+    if (
+      !shipmentId ||
+      !shiprocketOrderId ||
+      !Number.isSafeInteger(numericShipmentId) ||
+      numericShipmentId <= 0
+    ) {
+      throw new ApiError(400, "ShipRocket order and shipment IDs are required to resume fulfillment");
+    }
+
     const withShipmentContext = async <T>(
       step: string,
       operation: () => Promise<T>,
@@ -457,53 +486,70 @@ export class ShiprocketProvider implements IShippingProvider {
         const reason = err instanceof Error ? err.message : String(err);
         throw new ApiError(
           502,
-          `ShipRocket order ${shiprocketOrderId} (shipment ${shipmentId}) was created, but ${step} failed: ` +
-            `${reason}. Check ShipRocket before retrying to avoid a duplicate shipment.`,
+          `ShipRocket order ${shiprocketOrderId} (shipment ${shipmentId}) was created, but ${step} failed: ${reason}. ` +
+            `The existing shipment is saved; retry with another courier if AWB assignment failed.`,
         );
       }
     };
 
-    const awbData = await withShipmentContext(
-      "AWB/courier assignment",
-      async () => {
-        const quotedCourierCompanyId = (
-          order.shippingMeta as { quotedCourierCompanyId?: number } | undefined
-        )?.quotedCourierCompanyId;
-        const courierCompanyId =
-          options?.courierCompanyId ?? quotedCourierCompanyId;
-        const result = await this.request<{
-          awb_assign_status?: number | string;
-          response?: {
-            data?: {
-              awb_code?: string;
-              courier_company_id?: number;
-              courier_name?: string;
-            };
-          };
-          awb_code?: string;
-          courier_company_id?: number;
-          courier_name?: string;
-          message?: string;
-        }>("/courier/assign/awb", {
-          method: "POST",
-          body: JSON.stringify({
-            shipment_id: numericShipmentId,
-            ...(courierCompanyId
-              ? { courier_id: courierCompanyId }
-              : {}),
-          }),
-        });
+    let awbCode = order.awbNumber;
+    let carrierName = order.carrier;
+    let assignedCourierId = (
+      order.shippingMeta as { courierCompanyId?: number } | undefined
+    )?.courierCompanyId;
 
-        const assigned = result.response?.data ?? result;
-        if (!assigned.awb_code) {
-          throw new ApiError(
-            502,
-            result.message || "ShipRocket did not return an AWB code",
-          );
-        }
-        return assigned;
-      },
-    );
+    if (!awbCode) {
+      const quotedCourierCompanyId = (
+        order.shippingMeta as { quotedCourierCompanyId?: number } | undefined
+      )?.quotedCourierCompanyId;
+      const courierCompanyId =
+        options?.courierCompanyId ?? quotedCourierCompanyId;
+      const assigned = await withShipmentContext(
+        "AWB/courier assignment",
+        async () => {
+          const result = await this.request<{
+            response?: {
+              data?: {
+                awb_code?: string;
+                courier_company_id?: number;
+                courier_name?: string;
+              };
+            };
+            awb_code?: string;
+            courier_company_id?: number;
+            courier_name?: string;
+            message?: string;
+          }>("/courier/assign/awb", {
+            method: "POST",
+            body: JSON.stringify({
+              shipment_id: numericShipmentId,
+              ...(courierCompanyId ? { courier_id: courierCompanyId } : {}),
+            }),
+          });
+
+          const data = result.response?.data ?? result;
+          if (!data.awb_code) {
+            throw new ApiError(
+              502,
+              result.message ||
+                "ShipRocket did not assign an AWB. Select another available courier and retry.",
+            );
+          }
+          return data;
+        },
+      );
+      awbCode = assigned.awb_code;
+      carrierName = assigned.courier_name;
+      assignedCourierId = assigned.courier_company_id;
+      order.awbNumber = awbCode;
+      order.carrier = carrierName;
+      order.shippingStatus = "Shipment finalization pending";
+      order.shippingMeta = {
+        ...(order.shippingMeta as Record<string, unknown> | undefined),
+        courierCompanyId: assignedCourierId,
+      };
+      await order.save();
+    }
 
     await withShipmentContext("pickup request", async () => {
       try {
@@ -526,12 +572,8 @@ export class ShiprocketProvider implements IShippingProvider {
           );
         }
       } catch (err) {
-        // ShipRocket rejects this call when a pickup has already been queued
-        // for this shipment. In that case, the requested pickup is scheduled.
         const message = err instanceof Error ? err.message : String(err);
-        if (/already in pickup queue/i.test(message)) {
-          return;
-        }
+        if (/already in pickup queue/i.test(message)) return;
         throw err;
       }
     });
@@ -561,16 +603,19 @@ export class ShiprocketProvider implements IShippingProvider {
       },
     );
 
+    const shippingMeta = order.shippingMeta as Record<string, unknown> | undefined;
+    order.shippingMeta = {
+      ...(shippingMeta ?? {}),
+      shiprocketOrderId,
+      ...(assignedCourierId ? { courierCompanyId: assignedCourierId } : {}),
+    };
     return {
       shipmentId,
-      trackingNumber: awbData.awb_code,
-      carrier: awbData.courier_name,
+      trackingNumber: awbCode,
+      carrier: carrierName,
       status: "Pickup Scheduled",
       manifestUrl,
-      providerMeta: {
-        shiprocketOrderId,
-        courierCompanyId: awbData.courier_company_id,
-      },
+      providerMeta: order.shippingMeta as Record<string, unknown>,
     };
   }
 

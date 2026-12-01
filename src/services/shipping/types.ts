@@ -59,6 +59,10 @@ export interface IShippingProvider {
     order: IOrder,
     options?: { courierCompanyId?: number },
   ): Promise<StandardShipmentResult>;
+  resumeShipment?(
+    order: IOrder,
+    options?: { courierCompanyId?: number },
+  ): Promise<StandardShipmentResult>;
   cancelShipment(order: IOrder): Promise<void>;
   trackShipment(order: IOrder): Promise<StandardTrackingResult>;
   downloadLabel(order: IOrder): Promise<{ labelUrl: string }>;
