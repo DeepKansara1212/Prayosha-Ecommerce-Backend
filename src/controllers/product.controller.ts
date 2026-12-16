@@ -8,6 +8,10 @@ import { SubCategory } from "../models/subCategory.model";
 import { Meaning } from "../models/meaning.model";
 import { RashiProductMapping } from "../models/rashiProductMapping.model";
 import { PurposeProductMapping } from "../models/purposeProductMapping.model";
+import { RudrakshaProductMapping } from "../models/rudrakshaProductMapping.model";
+import { Cart } from "../models/cart.model";
+import { User } from "../models/user.model";
+import { Review } from "../models/review.model";
 import { paginate } from "../utils/pagination";
 import { deleteFromCloudinary } from "../middleware/upload";
 import { FilterQuery, Types, isValidObjectId } from "mongoose";
@@ -842,20 +846,30 @@ export const deleteProduct = asyncHandler(
       throw new ApiError(400, "Invalid product id");
     }
 
-    // Atomic update instead of doc.save(): save() re-validates the whole
-    // document, so a legacy/imported product that violates a newer schema
-    // rule (e.g. shortDescription > 200 chars, negative stock) would make the
-    // soft delete fail with a 500. Only isActive changes here.
-    const product = await Product.findByIdAndUpdate(
-      req.params.id,
-      { $set: { isActive: false } },
-      { new: true, runValidators: false }
-    ).select("_id");
+    // Permanent delete. Use the Active/Inactive toggle to only hide a product.
+    // findByIdAndDelete skips document validation, so legacy products that
+    // break newer schema rules (e.g. missing category) can still be removed.
+    const product = await Product.findByIdAndDelete(req.params.id).select("_id");
     if (!product) throw new ApiError(404, "Product not found");
 
-    res
-      .status(200)
-      .json(new ApiResponse(200, {}, "Product deactivated (soft delete)"));
+    const productId = product._id as Types.ObjectId;
+
+    // Remove dangling references. Orders and payment attempts are left alone:
+    // they keep their own name/image/price snapshot, so history stays intact.
+    // Images on Cloudinary are kept for the same reason (old order thumbnails).
+    await Promise.all([
+      Cart.updateMany(
+        { "items.product": productId },
+        { $pull: { items: { product: productId } } }
+      ),
+      User.updateMany({ wishlist: productId }, { $pull: { wishlist: productId } }),
+      Review.deleteMany({ product: productId }),
+      RashiProductMapping.deleteMany({ product: productId }),
+      PurposeProductMapping.deleteMany({ product: productId }),
+      RudrakshaProductMapping.deleteMany({ product: productId }),
+    ]);
+
+    res.status(200).json(new ApiResponse(200, {}, "Product deleted"));
   }
 );
 
