@@ -10,7 +10,7 @@ import { RashiProductMapping } from "../models/rashiProductMapping.model";
 import { PurposeProductMapping } from "../models/purposeProductMapping.model";
 import { paginate } from "../utils/pagination";
 import { deleteFromCloudinary } from "../middleware/upload";
-import { FilterQuery, Types } from "mongoose";
+import { FilterQuery, Types, isValidObjectId } from "mongoose";
 import { parseWeightInKilograms } from "../services/shipping/weight";
 
 function rudrakshaFacePattern(face: string): RegExp {
@@ -811,11 +811,20 @@ export const updateProduct = asyncHandler(
 
 export const deleteProduct = asyncHandler(
   async (req: Request, res: Response): Promise<void> => {
-    const product = await Product.findById(req.params.id);
-    if (!product) throw new ApiError(404, "Product not found");
+    if (!isValidObjectId(req.params.id)) {
+      throw new ApiError(400, "Invalid product id");
+    }
 
-    product.isActive = false;
-    await product.save();
+    // Atomic update instead of doc.save(): save() re-validates the whole
+    // document, so a legacy/imported product that violates a newer schema
+    // rule (e.g. shortDescription > 200 chars, negative stock) would make the
+    // soft delete fail with a 500. Only isActive changes here.
+    const product = await Product.findByIdAndUpdate(
+      req.params.id,
+      { $set: { isActive: false } },
+      { new: true, runValidators: false }
+    ).select("_id");
+    if (!product) throw new ApiError(404, "Product not found");
 
     res
       .status(200)
