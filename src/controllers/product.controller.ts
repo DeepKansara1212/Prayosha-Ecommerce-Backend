@@ -678,6 +678,33 @@ export const createProduct = asyncHandler(
 
 export const updateProduct = asyncHandler(
   async (req: Request, res: Response): Promise<void> => {
+    if (!isValidObjectId(req.params.id)) {
+      throw new ApiError(400, "Invalid product id");
+    }
+
+    // Quick flag toggles (status / featured from the admin list) are applied
+    // atomically. doc.save() re-validates the whole document, so a legacy
+    // product that breaks an unrelated rule (e.g. its category was removed)
+    // could otherwise never be re-activated.
+    const FLAG_KEYS = ["isActive", "isFeatured"] as const;
+    const bodyKeys = Object.keys(req.body ?? {});
+    if (
+      bodyKeys.length > 0 &&
+      bodyKeys.every((k) => (FLAG_KEYS as readonly string[]).includes(k)) &&
+      bodyKeys.every((k) => typeof req.body[k] === "boolean")
+    ) {
+      const updated = await Product.findByIdAndUpdate(
+        req.params.id,
+        { $set: req.body },
+        { new: true, runValidators: false }
+      );
+      if (!updated) throw new ApiError(404, "Product not found");
+      res
+        .status(200)
+        .json(new ApiResponse(200, { product: updated }, "Product updated"));
+      return;
+    }
+
     const product = await Product.findById(req.params.id);
     if (!product) throw new ApiError(404, "Product not found");
 
